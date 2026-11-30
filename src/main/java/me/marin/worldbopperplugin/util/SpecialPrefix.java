@@ -48,4 +48,12 @@ public class SpecialPrefix {
         return ALL_PREFIXES.containsKey(str);
     }
 
+    public int getWorldNumber(String worldName) {
+        try {
+            return Integer.parseInt(worldName.substring(prefix.length()));
+        } catch (NumberFormatException | IndexOutOfBoundsException e) {
+            return -1;
+        }
+    }
+
 }

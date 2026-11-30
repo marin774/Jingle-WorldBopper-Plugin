@@ -2,6 +2,7 @@ package me.marin.worldbopperplugin;
 
 import me.marin.worldbopperplugin.io.WorldBopperSettings;
 import me.marin.worldbopperplugin.util.FileStillEmptyException;
+import me.marin.worldbopperplugin.util.SpecialPrefix;
 import me.marin.worldbopperplugin.util.WorldBopperUtil;
 import org.apache.logging.log4j.Level;
 import xyz.duncanruns.jingle.util.ExceptionUtil;
@@ -32,6 +33,7 @@ public class WorldBopperTask implements Runnable {
     private static final int INTERVAL_SECONDS = 5;
     private static final int CLEARED_WORLDS_LOG_INTERVAL = 250;
     private static final int VERIFICATION_PREVIOUS_WORLDS = 5;
+    private static final int PROTECTED_PREVIOUS_WORLDS = 7;
 
     private ScheduledFuture<?> service;
 
@@ -40,6 +42,8 @@ public class WorldBopperTask implements Runnable {
     private final AtomicInteger totalBopped = new AtomicInteger(0);
 
     private final Map<WorldBopperSettings.KeepWorldInfo, Set<String>> worldsToKeepMap = new ConcurrentHashMap<>();
+
+    private final Map<SpecialPrefix, Integer> safeDeleteUpTo = new ConcurrentHashMap<>();
 
     public WorldBopperTask(Path savesPath) {
        this.savesDirectory = savesPath.toFile();
@@ -179,9 +183,30 @@ public class WorldBopperTask implements Runnable {
                 .map(File::getName)
                 .collect(Collectors.toSet());
 
+        Map<SpecialPrefix, Integer> lowestLocked = new HashMap<>();
+        Map<SpecialPrefix, Set<Integer>> keptNumbers = new HashMap<>();
+        for (File d : directories) {
+            SpecialPrefix sp = SpecialPrefix.getSpecialPrefix(d.getName());
+            if (sp == null || !isValidDirectoryName(d.getName())) {
+                continue;
+            }
+            int n = sp.getWorldNumber(d.getName());
+            if (n < 0) {
+                continue;
+            }
+            if (isSessionLocked(d)) {
+                lowestLocked.merge(sp, n, Math::min);
+            }
+            if (shouldKeepWorld(d)) {
+                keptNumbers.computeIfAbsent(sp, k -> new HashSet<>()).add(n);
+            }
+        }
+        lowestLocked.forEach((sp, n) -> safeDeleteUpTo.put(sp, n - 1 - PROTECTED_PREVIOUS_WORLDS));
+
         Arrays.stream(directories)
                 .parallel()
                 .filter(d -> !keepLatestWorlds.contains(d.getName()) && !verificationWorlds.contains(d.getName()) && isValidDirectoryName(d.getName()))
+                .filter(d -> canDeleteByNumber(d.getName(), keptNumbers))
                 .forEach(f -> {
                     if (shouldKeepWorld(f)) {
                         WorldBopperSettings.KeepWorldInfo keepWorldInfo = WorldBopperSettings.getInstance().getKeepWorldInfo(f.getName());
@@ -200,6 +225,23 @@ public class WorldBopperTask implements Runnable {
                 });
 
         return deleted.get();
+    }
+
+    private boolean canDeleteByNumber(String name, Map<SpecialPrefix, Set<Integer>> keptNumbers) {
+        SpecialPrefix sp = SpecialPrefix.getSpecialPrefix(name);
+        if (sp == null) {
+            return true;
+        }
+        int n = sp.getWorldNumber(name);
+        if (n < 0 || n > safeDeleteUpTo.getOrDefault(sp, -1)) {
+            return false;
+        }
+        for (int k : keptNumbers.getOrDefault(sp, Collections.emptySet())) {
+            if (k > n && k - n <= PROTECTED_PREVIOUS_WORLDS) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private boolean isSessionLocked(File f) {
